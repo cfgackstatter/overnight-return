@@ -35,6 +35,13 @@ body {
     letter-spacing: -0.3px;
 }
 
+.subtitle {
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: #d0d7de;
+    font-weight: 400;
+}
+
 /* Controls section */
 .controls {
     padding: 20px 30px;
@@ -51,8 +58,9 @@ body {
 }
 
 .control-group-left {
-    flex: 0 0 auto;
+    flex: 1 1 360px;
     min-width: 280px;
+    max-width: 560px;
 }
 
 .ticker-manage {
@@ -125,89 +133,60 @@ body {
     letter-spacing: 0.5px;
 }
 
-/* Dropdown styling */
-.custom-dropdown .Select-control {
-    height: 38px !important;
+/* Dropdown styling (Dash 4) */
+.custom-dropdown.dash-dropdown {
+    min-height: 38px;
+    width: 100%;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    background: white;
+    cursor: pointer;
+}
+
+.custom-dropdown.dash-dropdown:hover {
+    border-color: #999;
+}
+
+.custom-dropdown .dash-dropdown-value,
+.custom-dropdown .dash-dropdown-value-item {
+    font-size: 14px;
+    color: #333;
+    padding-left: 10px;
+}
+
+.dash-dropdown-content {
     border: 1px solid #ccc !important;
     border-radius: 4px !important;
-    background: white !important;
-    cursor: pointer !important;
-    transition: border-color 0.2s !important;
-}
-
-.custom-dropdown .Select-control:hover {
-    border-color: #999 !important;
-}
-
-.custom-dropdown .Select-value,
-.custom-dropdown .Select-placeholder {
-    line-height: 36px !important;
-    padding-left: 10px !important;
-    font-size: 14px !important;
-    color: #333 !important;
-}
-
-.custom-dropdown .Select-arrow-zone {
-    padding-right: 10px !important;
-}
-
-.custom-dropdown .Select-arrow {
-    border-color: #666 transparent transparent !important;
-    border-width: 5px 4px 0 !important;
-}
-
-.custom-dropdown.is-open .Select-arrow {
-    border-color: transparent transparent #666 !important;
-    border-width: 0 4px 5px !important;
-}
-
-.custom-dropdown .Select-menu-outer {
-    border: 1px solid #ccc !important;
-    border-radius: 4px !important;
-    margin-top: 2px !important;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1) !important;
+    max-height: 280px !important;
 }
 
-.custom-dropdown .Select-option {
-    padding: 8px 10px !important;
-    font-size: 14px !important;
+.dash-dropdown-option {
+    font-size: 13px !important;
 }
 
-.custom-dropdown .Select-option.is-focused {
-    background-color: #f5f5f5 !important;
-}
-
-.custom-dropdown .Select-option.is-selected {
+.dash-dropdown-option.selected {
     background-color: #2c3e50 !important;
     color: white !important;
 }
 
-/* Date picker */
-.date-picker .DateRangePickerInput {
-    height: 38px !important;
-    border: 1px solid #ccc !important;
-    border-radius: 4px !important;
-    background: white !important;
-    display: flex !important;
-    align-items: center !important;
-    padding: 0 10px !important;
+/* Date picker (Dash 4) */
+.date-picker.dash-datepicker,
+.dash-datepicker-input-wrapper.date-picker {
+    display: flex;
+    gap: 8px;
+    align-items: center;
 }
 
-.date-picker .DateInput {
-    width: 48% !important;
-}
-
-.date-picker .DateInput_input {
-    height: 36px !important;
-    border: none !important;
-    padding: 0 !important;
-    font-size: 14px !important;
-    text-align: center !important;
-    color: #333 !important;
-}
-
-.date-picker .DateRangePickerInput_arrow {
-    padding: 0 6px !important;
+.dash-datepicker-input {
+    height: 38px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    background: white;
+    padding: 0 10px;
+    font-size: 14px;
+    color: #333;
+    text-align: center;
 }
 
 /* Graph */
@@ -242,11 +221,11 @@ body {
 }
 
 .metric-card-intraday {
-    border: 2px solid #d0d0d0;
+    border: 2px solid #8a8a8a;
 }
 
 .metric-card-buyhold {
-    border: 2px dashed #808080;
+    border: 2px dashed #4a4a4a;
 }
 
 .metric-card:hover {
@@ -282,6 +261,12 @@ body {
 .metric-subtitle {
     font-size: 11px;
     color: #999;
+}
+
+.footnote {
+    padding: 0 30px 20px;
+    font-size: 11px;
+    color: #888;
 }
 
 /* Loading spinner */
@@ -322,6 +307,10 @@ body {
     
     .metrics-container {
         padding: 15px 20px 20px 20px;
+    }
+
+    .footnote {
+        padding: 0 20px 16px;
     }
     
     .metrics-grid {

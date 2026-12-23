@@ -2,27 +2,51 @@
 
 from __future__ import annotations
 
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 
 import pandas as pd
 import yfinance as yf
 
-TICKERS_FILE = Path(__file__).with_name("tickers.txt")
+log = logging.getLogger(__name__)
+
+ROOT = Path(__file__).resolve().parent
+TICKERS_FILE = ROOT / "tickers.txt"
+EXAMPLE_TICKERS_FILE = ROOT / "tickers.example.txt"
+DEFAULT_TICKERS = ["SPY", "QQQ", "DIA", "IWM"]
 START = "1990-01-01"
+TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,14}$")
+
+cache_lock = Lock()
 
 
-def load_tickers() -> list[str]:
-    if not TICKERS_FILE.exists():
-        return ["SPY", "QQQ", "DIA", "IWM"]
+def _parse_tickers(path: Path) -> list[str]:
     return [
         line.strip().upper()
-        for line in TICKERS_FILE.read_text().splitlines()
+        for line in path.read_text().splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
 
 
+def load_tickers() -> list[str]:
+    for path in (TICKERS_FILE, EXAMPLE_TICKERS_FILE):
+        if path.exists():
+            tickers = list(dict.fromkeys(_parse_tickers(path)))
+            if tickers:
+                return tickers
+    return DEFAULT_TICKERS.copy()
+
+
 def save_tickers(tickers: list[str]) -> None:
     TICKERS_FILE.write_text("\n".join(dict.fromkeys(tickers)) + "\n")
+
+
+def normalize_ticker(raw: str | None) -> str | None:
+    symbol = (raw or "").strip().upper()
+    return symbol if TICKER_RE.fullmatch(symbol) else None
 
 
 def resolve_name(symbol: str) -> str:
@@ -35,7 +59,12 @@ def resolve_name(symbol: str) -> str:
 
 
 def load_names(tickers: list[str]) -> dict[str, str]:
-    return {symbol: resolve_name(symbol) for symbol in tickers}
+    if not tickers:
+        return {}
+    workers = min(8, len(tickers))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        names = list(pool.map(resolve_name, tickers))
+    return dict(zip(tickers, names, strict=True))
 
 
 def dropdown_options(
@@ -64,7 +93,6 @@ def _extract_symbol(raw: pd.DataFrame, symbol: str) -> pd.DataFrame:
         level0 = raw.columns.get_level_values(0)
         if symbol in level0:
             return raw[symbol].copy()
-        # Single-ticker download sometimes uses Price as level 0
         if "Open" in level0 or "Close" in level0:
             return _flatten(raw)
     return raw.copy()
@@ -115,18 +143,21 @@ def fetch_symbol(symbol: str) -> pd.DataFrame | None:
             threads=False,
         )
     except Exception as exc:
-        print(f"  ✗ {symbol}: {exc}")
+        log.warning("%s: %s", symbol, exc)
         return None
 
     ohlc = _to_ohlc(_extract_symbol(raw, symbol))
     if ohlc is None or ohlc.empty:
-        print(f"  ✗ {symbol}: no usable OHLC")
+        log.warning("%s: no usable OHLC", symbol)
         return None
 
     strategies = calculate_daily_strategies(ohlc)
-    print(
-        f"  ✓ {symbol}: {len(strategies)} days "
-        f"({strategies['Date'].iloc[0].date()} → {strategies['Date'].iloc[-1].date()})"
+    log.info(
+        "%s: %s days (%s → %s)",
+        symbol,
+        len(strategies),
+        strategies["Date"].iloc[0].date(),
+        strategies["Date"].iloc[-1].date(),
     )
     return strategies
 
@@ -137,7 +168,7 @@ def load_all_data(tickers: list[str] | None = None) -> dict[str, pd.DataFrame]:
     if not tickers:
         return {}
 
-    print(f"Downloading {', '.join(tickers)}...")
+    log.info("Downloading %s", ", ".join(tickers))
     try:
         raw = yf.download(
             tickers,
@@ -149,7 +180,7 @@ def load_all_data(tickers: list[str] | None = None) -> dict[str, pd.DataFrame]:
             group_by="ticker",
         )
     except Exception as exc:
-        print(f"Batch download failed ({exc}); falling back to per-symbol")
+        log.warning("Batch download failed (%s); falling back to per-symbol", exc)
         return {t: df for t in tickers if (df := fetch_symbol(t)) is not None}
 
     cache: dict[str, pd.DataFrame] = {}
@@ -157,16 +188,19 @@ def load_all_data(tickers: list[str] | None = None) -> dict[str, pd.DataFrame]:
         try:
             ohlc = _to_ohlc(_extract_symbol(raw, symbol))
             if ohlc is None or ohlc.empty:
-                print(f"  ✗ {symbol}: no usable OHLC")
+                log.warning("%s: no usable OHLC", symbol)
                 continue
             cache[symbol] = calculate_daily_strategies(ohlc)
             df = cache[symbol]
-            print(
-                f"  ✓ {symbol}: {len(df)} days "
-                f"({df['Date'].iloc[0].date()} → {df['Date'].iloc[-1].date()})"
+            log.info(
+                "%s: %s days (%s → %s)",
+                symbol,
+                len(df),
+                df["Date"].iloc[0].date(),
+                df["Date"].iloc[-1].date(),
             )
         except Exception as exc:
-            print(f"  ✗ {symbol}: {exc}")
+            log.warning("%s: %s", symbol, exc)
     return cache
 
 
@@ -186,7 +220,10 @@ def refresh_cache(
 
 def calculate_date_range(period: str, data_cache: dict[str, pd.DataFrame]) -> tuple[str, str]:
     """Return (start, end) ISO dates for a named period."""
-    latest = max((df["Date"].max() for df in data_cache.values() if not df.empty), default=pd.Timestamp.now())
+    latest = max(
+        (df["Date"].max() for df in data_cache.values() if not df.empty),
+        default=pd.Timestamp.now(),
+    )
     end = pd.Timestamp(latest)
 
     if period == "ytd":

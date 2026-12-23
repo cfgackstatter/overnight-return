@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pandas as pd
@@ -9,20 +10,24 @@ import plotly.graph_objs as go
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 
 from data_utils import (
+    cache_lock,
     calculate_date_range,
     calculate_metrics,
     dropdown_options,
     fetch_symbol,
     get_cumulative_series,
     load_tickers,
+    normalize_ticker,
     refresh_cache,
     resolve_name,
     save_tickers,
     slice_range,
 )
 
+log = logging.getLogger(__name__)
+
 PERIODS = ("ytd", "1y", "3y", "5y", "10y", "custom")
-COLORS = {"overnight": "#1a1a1a", "intraday": "#d0d0d0", "buy_hold": "#808080"}
+COLORS = {"overnight": "#1a1a1a", "intraday": "#8a8a8a", "buy_hold": "#4a4a4a"}
 
 
 def create_layout(
@@ -36,14 +41,23 @@ def create_layout(
     layout = html.Div(
         className="container",
         children=[
-            html.Div(className="header", children=[html.H1("Day vs Night Returns", className="title")]),
+            html.Div(
+                className="header",
+                children=[
+                    html.H1("Day vs Night Returns", className="title"),
+                    html.P(
+                        "Overnight (close → open) vs intraday (open → close) vs buy & hold",
+                        className="subtitle",
+                    ),
+                ],
+            ),
             html.Div(
                 className="controls",
                 children=[
                     html.Div(
                         className="control-group control-group-left",
                         children=[
-                            html.Label("Ticker", className="control-label"),
+                            html.Label("Ticker", className="control-label", htmlFor="symbol-dropdown"),
                             dcc.Dropdown(
                                 id="symbol-dropdown",
                                 options=dropdown_options(tickers, name_cache),
@@ -59,12 +73,18 @@ def create_layout(
                                         id="ticker-input",
                                         type="text",
                                         placeholder="Add ticker",
-                                        debounce=True,
+                                        debounce=False,
+                                        n_submit=0,
                                         className="ticker-input",
                                     ),
-                                    html.Button("Add", id="btn-add", className="ticker-btn"),
-                                    html.Button("Remove", id="btn-remove", className="ticker-btn"),
-                                    html.Button("Refresh", id="btn-refresh", className="ticker-btn ticker-btn-refresh"),
+                                    html.Button("Add", id="btn-add", className="ticker-btn", n_clicks=0),
+                                    html.Button("Remove", id="btn-remove", className="ticker-btn", n_clicks=0),
+                                    html.Button(
+                                        "Refresh",
+                                        id="btn-refresh",
+                                        className="ticker-btn ticker-btn-refresh",
+                                        n_clicks=0,
+                                    ),
                                 ],
                             ),
                             html.Div(id="ticker-status", className="ticker-status"),
@@ -85,6 +105,7 @@ def create_layout(
                                                 id=f"btn-{p}",
                                                 className="period-btn"
                                                 + (" period-btn-active" if p == "1y" else ""),
+                                                n_clicks=0,
                                             )
                                             for p in PERIODS
                                         ],
@@ -116,6 +137,10 @@ def create_layout(
                 ],
             ),
             html.Div(id="metrics-container", className="metrics-container"),
+            html.P(
+                "Sharpe = annualized mean daily return / volatility (√252). Risk-free rate = 0.",
+                className="footnote",
+            ),
         ],
     )
     register_callbacks(app, data_cache, name_cache)
@@ -152,7 +177,6 @@ def register_callbacks(
         period = triggered.removeprefix("btn-") if triggered else (current or "1y")
 
         if period == "custom":
-            # Keep whatever dates are currently selected
             start = start or calculate_date_range("1y", data_cache)[0]
             end = end or calculate_date_range("1y", data_cache)[1]
             picker_class = "date-picker"
@@ -171,71 +195,76 @@ def register_callbacks(
         Input("btn-add", "n_clicks"),
         Input("btn-remove", "n_clicks"),
         Input("btn-refresh", "n_clicks"),
+        Input("ticker-input", "n_submit"),
         State("ticker-input", "value"),
         State("symbol-dropdown", "value"),
         State("data-revision", "data"),
         prevent_initial_call=True,
     )
-    def manage_tickers(_add, _remove, _refresh, new_ticker, current, revision):
-        tickers = list(data_cache) or load_tickers()
+    def manage_tickers(_add, _remove, _refresh, _submit, new_ticker, current, revision):
         revision = (revision or 0) + 1
+        triggered = ctx.triggered_id
 
-        if ctx.triggered_id == "btn-add":
-            symbol = (new_ticker or "").strip().upper()
-            if not symbol:
-                return no_update, no_update, "Enter a ticker symbol", no_update, no_update
-            if symbol in data_cache:
+        with cache_lock:
+            tickers = list(data_cache) or load_tickers()
+
+            if triggered in {"btn-add", "ticker-input"}:
+                symbol = normalize_ticker(new_ticker)
+                if not symbol:
+                    return no_update, no_update, "Enter a valid ticker symbol", no_update, no_update
+                if symbol in data_cache:
+                    return (
+                        dropdown_options(tickers, name_cache),
+                        symbol,
+                        f"{symbol} already loaded",
+                        "",
+                        no_update,
+                    )
+                df = fetch_symbol(symbol)
+                if df is None:
+                    return no_update, no_update, f"Could not load {symbol}", no_update, no_update
+                data_cache[symbol] = df
+                name_cache[symbol] = resolve_name(symbol)
+                tickers = list(data_cache)
+                save_tickers(tickers)
                 return (
                     dropdown_options(tickers, name_cache),
                     symbol,
-                    f"{symbol} already loaded",
+                    f"Added {symbol}",
                     "",
-                    no_update,
+                    revision,
                 )
-            df = fetch_symbol(symbol)
-            if df is None:
-                return no_update, no_update, f"Could not load {symbol}", no_update, no_update
-            data_cache[symbol] = df
-            name_cache[symbol] = resolve_name(symbol)
-            tickers = list(data_cache)
-            save_tickers(tickers)
-            return (
-                dropdown_options(tickers, name_cache),
-                symbol,
-                f"Added {symbol}",
-                "",
-                revision,
-            )
 
-        if ctx.triggered_id == "btn-remove":
-            if not current or current not in data_cache:
-                return no_update, no_update, "Nothing to remove", no_update, no_update
-            if len(data_cache) <= 1:
-                return no_update, no_update, "Keep at least one ticker", no_update, no_update
-            del data_cache[current]
-            name_cache.pop(current, None)
-            tickers = list(data_cache)
-            save_tickers(tickers)
+            if triggered == "btn-remove":
+                if not current or current not in data_cache:
+                    return no_update, no_update, "Nothing to remove", no_update, no_update
+                if len(data_cache) <= 1:
+                    return no_update, no_update, "Keep at least one ticker", no_update, no_update
+                del data_cache[current]
+                name_cache.pop(current, None)
+                tickers = list(data_cache)
+                save_tickers(tickers)
+                return (
+                    dropdown_options(tickers, name_cache),
+                    tickers[0],
+                    f"Removed {current}",
+                    no_update,
+                    revision,
+                )
+
+            loaded = refresh_cache(data_cache, name_cache, list(data_cache) or load_tickers())
+            if not loaded:
+                return [], None, "Refresh failed — no data", no_update, revision
+            save_tickers(loaded)
+            selected = current if current in loaded else loaded[0]
             return (
-                dropdown_options(tickers, name_cache),
-                tickers[0],
-                f"Removed {current}",
+                dropdown_options(loaded, name_cache),
+                selected,
+                f"Refreshed {len(loaded)} tickers",
                 no_update,
                 revision,
             )
 
-        loaded = refresh_cache(data_cache, name_cache, load_tickers())
-        if not loaded:
-            return [], None, "Refresh failed — no data", no_update, revision
-        save_tickers(loaded)
-        selected = current if current in loaded else loaded[0]
-        return (
-            dropdown_options(loaded, name_cache),
-            selected,
-            f"Refreshed {len(loaded)} tickers",
-            no_update,
-            revision,
-        )
     @app.callback(
         Output("perf-graph", "figure"),
         Output("metrics-container", "children"),
@@ -245,23 +274,24 @@ def register_callbacks(
         Input("data-revision", "data"),
     )
     def update_dashboard(symbol: str | None, start: str | None, end: str | None, _revision):
-        if not symbol or symbol not in data_cache:
-            return _empty_figure("No data available"), html.Div()
-        if not start or not end:
-            return _empty_figure("Select date range"), html.Div()
+        with cache_lock:
+            if not symbol or symbol not in data_cache:
+                return _empty_figure("No data available"), html.Div()
+            if not start or not end:
+                return _empty_figure("Select date range"), html.Div()
 
-        try:
-            df = data_cache[symbol]
-            filtered = slice_range(df, start, end)
-            if filtered.empty:
-                return _empty_figure("No data in range"), html.Div()
-            return (
-                _performance_figure(get_cumulative_series(filtered)),
-                _metrics_display(calculate_metrics(df, start, end)),
-            )
-        except Exception as exc:
-            print(f"Error in callback: {exc}")
-            return _empty_figure(f"Error: {exc}"), html.Div()
+            try:
+                df = data_cache[symbol]
+                filtered = slice_range(df, start, end)
+                if filtered.empty:
+                    return _empty_figure("No data in range"), html.Div()
+                return (
+                    _performance_figure(get_cumulative_series(filtered)),
+                    _metrics_display(calculate_metrics(df, start, end)),
+                )
+            except Exception as exc:
+                log.exception("Dashboard update failed")
+                return _empty_figure(f"Error: {exc}"), html.Div()
 
 
 def _empty_figure(message: str) -> go.Figure:
@@ -274,7 +304,7 @@ def _empty_figure(message: str) -> go.Figure:
         template="plotly_white",
         xaxis=dict(visible=False),
         yaxis=dict(visible=False),
-        height=350,
+        height=380,
         margin=dict(t=10, b=10, l=10, r=10),
         paper_bgcolor="white",
         plot_bgcolor="white",
@@ -301,7 +331,7 @@ def _performance_figure(data: pd.DataFrame) -> go.Figure:
         )
     fig.update_layout(
         template="plotly_white",
-        showlegend=False,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, font=dict(size=12)),
         xaxis=dict(showgrid=True, gridcolor="#f0f0f0", zeroline=False, title=""),
         yaxis=dict(
             title="Cumulative Return (%)",
@@ -313,8 +343,8 @@ def _performance_figure(data: pd.DataFrame) -> go.Figure:
             title_font=dict(size=12),
         ),
         hovermode="x unified",
-        height=350,
-        margin=dict(t=15, b=40, l=60, r=20),
+        height=380,
+        margin=dict(t=36, b=40, l=72, r=20),
         plot_bgcolor="white",
         paper_bgcolor="white",
     )

@@ -1,0 +1,5 @@
+# One Yahoo Finance symbol per line. Copy to tickers.txt to customize.
+SPY
+QQQ
+DIA
+IWM
