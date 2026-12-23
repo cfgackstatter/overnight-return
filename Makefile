@@ -4,6 +4,7 @@ BIN    := $(VENV)/bin
 PORT   ?= 8080
 PIP    := $(BIN)/pip
 PY     := $(BIN)/python
+EB_PLATFORM ?= Python 3.14 running on 64bit Amazon Linux 2023
 
 .PHONY: help venv install tickers run serve update check clean \
 	eb-init eb-create deploy eb-deploy eb-open eb-status
@@ -19,7 +20,7 @@ help:
 	@echo ""
 	@echo "AWS Elastic Beanstalk (optional):"
 	@echo "  make eb-init   eb init"
-	@echo "  make eb-create Create environment"
+	@echo "  make eb-create Create environment on $(EB_PLATFORM)"
 	@echo "  make deploy    Deploy current version"
 	@echo "  make eb-open   Open deployed URL"
 	@echo "  make eb-status Environment health"
@@ -64,7 +65,7 @@ eb-init:
 	eb init
 
 eb-create: install
-	eb create overnight-return-env
+	eb create overnight-return-env --platform "$(EB_PLATFORM)"
 
 deploy eb-deploy:
 	eb deploy
