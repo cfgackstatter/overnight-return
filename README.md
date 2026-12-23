@@ -2,14 +2,16 @@
 
 See whether returns came overnight (close → open), during the trading day (open → close), or from simply holding the position.
 
-Pick a ticker, choose a period, and compare the three paths on one chart. Each tile shows annualized return, total return, and Sharpe ratio.
+Pick a night asset and a day asset, set signed leverage (negative is short), and compare the combined book to an optional buy-and-hold benchmark. Each tile shows annualized return, total return, and Sharpe ratio.
 
 ## Features
 
-- Overnight, intraday, and buy & hold on the same chart
+- Independent overnight and day assets with signed leverage
+- Combined book, overnight sleeve, day sleeve, and optional buy & hold benchmark
 - YTD, 1Y, 3Y, 5Y, 10Y, or a custom date range
 - Add, remove, and refresh tickers in the app
-- Optional leverage, shorting, cash sleeve, costs, tax, and VIX skip
+- Optional cash sleeve, costs, tax, and VIX skip
+- Sharpe optimizer over tickers and leverage −2…2 in 0.1x steps (0 = cash)
 - Works with any Yahoo Finance symbol
 
 ## Requirements
@@ -44,13 +46,14 @@ The app starts with SPY, QQQ, DIA, and IWM. Add or remove symbols in the UI, or 
 
 | Strategy   | What it measures      |
 |------------|-----------------------|
+| Combined   | Night session + day session |
 | Overnight  | Close → next open     |
-| Intraday   | Open → close          |
-| Buy & hold | Close → close         |
+| Day        | Open → close          |
+| Benchmark  | Buy & hold of a chosen ticker |
 
 Prices are daily adjusted OHLC from Yahoo Finance.
 
-Defaults are long overnight and long day, 1x, idle cash in SGOV (BIL before 2020), and 1 bp cost per side. Night and Day can be long or short independently. Hover a control label for the assumption. Shorting adds a borrow fee. Margin interest is charged only on overnight loans.
+Defaults are long 1x overnight and day, idle cash in SGOV (BIL before 2020), 1 bp cost per side, and SPY buy & hold as the benchmark. Pick Cash on a session to park in that sleeve with no trade costs. Hover a control label for the assumption. Negative leverage is short and adds a borrow fee. Margin interest is charged only on overnight loans.
 
 ## Deploy
 

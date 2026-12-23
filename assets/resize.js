@@ -9,7 +9,7 @@
             var wrap = document.querySelector(".graph-wrap");
             var plot = document.querySelector("#perf-graph .js-plotly-plot");
             if (!wrap || !plot || !window.Plotly) return;
-            var height = Math.max(320, Math.floor(wrap.clientHeight - 4));
+            var height = Math.max(120, Math.floor(wrap.clientHeight - 4));
             if (Math.abs((plot._fullLayout && plot._fullLayout.height) - height) < 2) return;
             window.Plotly.relayout(plot, { height: height, autosize: true });
         });

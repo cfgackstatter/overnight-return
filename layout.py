@@ -12,28 +12,34 @@ from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 from data_utils import (
     DEFAULT_BORROW_RATE,
     DEFAULT_COST_BPS,
+    CASH_ASSET,
     DEFAULT_MARGIN_RATE,
-    apply_assumptions,
-    apply_round_trip_cost,
+    build_book,
     cache_lock,
     calculate_date_range,
     calculate_metrics,
     dropdown_options,
+    session_dropdown_options,
     fetch_symbol,
     get_cumulative_series,
     load_market_data,
     load_tickers,
     normalize_ticker,
+    optimize_book,
     refresh_cache,
     resolve_name,
     save_tickers,
-    slice_range,
 )
 
 log = logging.getLogger(__name__)
 
 PERIODS = ("ytd", "1y", "3y", "5y", "10y", "custom")
-COLORS = {"overnight": "#1a1a1a", "intraday": "#8a8a8a", "buy_hold": "#4a4a4a"}
+COLORS = {
+    "combined": "#1a1a1a",
+    "overnight": "#2c3e50",
+    "intraday": "#8a8a8a",
+    "buy_hold": "#4a4a4a",
+}
 
 
 def _label(text: str, tip: str, html_for: str | None = None) -> html.Label:
@@ -43,6 +49,19 @@ def _label(text: str, tip: str, html_for: str | None = None) -> html.Label:
     return html.Label(text, **kwargs)
 
 
+def _num(id_: str, value: float, *, min_v: float, max_v: float, step: float) -> dcc.Input:
+    return dcc.Input(
+        id=id_,
+        type="number",
+        min=min_v,
+        max=max_v,
+        step=step,
+        value=value,
+        debounce=True,
+        className="finance-input",
+    )
+
+
 def create_layout(
     app: Dash,
     data_cache: dict[str, pd.DataFrame],
@@ -50,6 +69,10 @@ def create_layout(
     market_cache: dict[str, pd.DataFrame | None],
 ) -> html.Div:
     tickers = list(data_cache) or load_tickers()
+    options = dropdown_options(tickers, name_cache)
+    session_options = session_dropdown_options(tickers, name_cache)
+    first = tickers[0] if tickers else None
+    bench = "SPY" if "SPY" in tickers else first
     start, end = calculate_date_range("1y", data_cache)
 
     layout = html.Div(
@@ -59,10 +82,7 @@ def create_layout(
                 className="header",
                 children=[
                     html.H1("Day vs Night Returns", className="title"),
-                    html.P(
-                        "Overnight vs intraday vs buy & hold",
-                        className="subtitle",
-                    ),
+                    html.P("Overnight and day assets, signed leverage, optional benchmark", className="subtitle"),
                 ],
             ),
             html.Div(
@@ -71,36 +91,29 @@ def create_layout(
                     html.Div(
                         className="control-group control-group-ticker",
                         children=[
-                            html.Label("Ticker", className="control-label", htmlFor="symbol-dropdown"),
-                            html.Div(
-                                className="ticker-row",
-                                children=[
-                                    dcc.Dropdown(
-                                        id="symbol-dropdown",
-                                        options=dropdown_options(tickers, name_cache),
-                                        value=tickers[0] if tickers else None,
-                                        clearable=False,
-                                        searchable=True,
-                                        className="custom-dropdown",
-                                    ),
-                                    dcc.Input(
-                                        id="ticker-input",
-                                        type="text",
-                                        placeholder="Add",
-                                        debounce=False,
-                                        n_submit=0,
-                                        className="ticker-input",
-                                    ),
-                                    html.Button("Add", id="btn-add", className="ticker-btn", n_clicks=0),
-                                    html.Button("Remove", id="btn-remove", className="ticker-btn", n_clicks=0),
-                                    html.Button(
-                                        "Refresh",
-                                        id="btn-refresh",
-                                        className="ticker-btn ticker-btn-refresh",
-                                        n_clicks=0,
-                                    ),
-                                ],
-                            ),
+                            _label("Night asset", "Ticker held from close to next open. Cash parks the session in SGOV/BIL."),
+                            dcc.Dropdown(id="night-ticker", options=session_options, value=first, clearable=False, searchable=True, className="custom-dropdown"),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Night lev", "Signed leverage. 1 = long 1x, -1 = short 1x, 0 = cash. Overnight Reg T is typically 2x.", "night-lev"),
+                            _num("night-lev", 1, min_v=-2, max_v=2, step=0.1),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group control-group-ticker",
+                        children=[
+                            _label("Day asset", "Ticker held from open to close. Cash parks the session in SGOV/BIL."),
+                            dcc.Dropdown(id="day-ticker", options=session_options, value=first, clearable=False, searchable=True, className="custom-dropdown"),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Day lev", "Signed leverage for the day session. Negative is short.", "day-lev"),
+                            _num("day-lev", 1, min_v=-2, max_v=2, step=0.1),
                         ],
                     ),
                     html.Div(
@@ -116,8 +129,7 @@ def create_layout(
                                             html.Button(
                                                 p.upper(),
                                                 id=f"btn-{p}",
-                                                className="period-btn"
-                                                + (" period-btn-active" if p == "1y" else ""),
+                                                className="period-btn" + (" period-btn-active" if p == "1y" else ""),
                                                 n_clicks=0,
                                             )
                                             for p in PERIODS
@@ -134,19 +146,23 @@ def create_layout(
                             ),
                         ],
                     ),
+                ],
+            ),
+            html.Div(
+                className="controls assumptions",
+                children=[
                     html.Div(
-                        className="control-group finance-field",
+                        className="control-group control-group-ticker",
                         children=[
-                            _label("Leverage", "1 = no borrowed money. Overnight Reg T is typically 2x.", "leverage-input"),
-                            dcc.Input(
-                                id="leverage-input",
-                                type="number",
-                                min=0,
-                                max=4,
-                                step=0.1,
-                                value=1,
-                                debounce=True,
-                                className="finance-input",
+                            html.Label("Tickers", className="control-label"),
+                            html.Div(
+                                className="ticker-row",
+                                children=[
+                                    dcc.Input(id="ticker-input", type="text", placeholder="Add", debounce=False, n_submit=0, className="ticker-input"),
+                                    html.Button("Add", id="btn-add", className="ticker-btn", n_clicks=0),
+                                    html.Button("Remove", id="btn-remove", className="ticker-btn", n_clicks=0),
+                                    html.Button("Refresh", id="btn-refresh", className="ticker-btn ticker-btn-refresh", n_clicks=0),
+                                ],
                             ),
                         ],
                     ),
@@ -154,49 +170,7 @@ def create_layout(
                         className="control-group finance-field",
                         children=[
                             _label("Margin %", "Schwab small-account debit rate. Charged only on overnight loans.", "margin-input"),
-                            dcc.Input(
-                                id="margin-input",
-                                type="number",
-                                min=0,
-                                max=50,
-                                step=0.001,
-                                value=DEFAULT_MARGIN_RATE,
-                                debounce=True,
-                                className="finance-input",
-                            ),
-                        ],
-                    ),
-                ],
-            ),
-            html.Div(
-                className="controls assumptions",
-                children=[
-                    html.Div(
-                        className="control-group",
-                        children=[
-                            _label("Night", "Long or short the overnight session. Default is long."),
-                            dcc.Dropdown(
-                                id="night-dropdown",
-                                options=[{"label": "Long", "value": "long"}, {"label": "Short", "value": "short"}],
-                                value="long",
-                                clearable=False,
-                                searchable=False,
-                                className="custom-dropdown compact-dropdown",
-                            ),
-                        ],
-                    ),
-                    html.Div(
-                        className="control-group",
-                        children=[
-                            _label("Day", "Long or short the intraday session. Default is long."),
-                            dcc.Dropdown(
-                                id="day-dropdown",
-                                options=[{"label": "Long", "value": "long"}, {"label": "Short", "value": "short"}],
-                                value="long",
-                                clearable=False,
-                                searchable=False,
-                                className="custom-dropdown compact-dropdown",
-                            ),
+                            _num("margin-input", DEFAULT_MARGIN_RATE, min_v=0, max_v=50, step=0.001),
                         ],
                     ),
                     html.Div(
@@ -216,29 +190,54 @@ def create_layout(
                     html.Div(
                         className="control-group finance-field",
                         children=[
-                            _label("Cost bp", "Spread/slippage per side. Schwab and IB charge $0 commission on US ETFs.", "cost-input"),
-                            dcc.Input(id="cost-input", type="number", min=0, max=50, step=0.1, value=DEFAULT_COST_BPS, debounce=True, className="finance-input"),
+                            _label("Cost bp", "Spread/slippage per side.", "cost-input"),
+                            _num("cost-input", DEFAULT_COST_BPS, min_v=0, max_v=50, step=0.1),
                         ],
                     ),
                     html.Div(
                         className="control-group finance-field",
                         children=[
-                            _label("Borrow %", "Annual stock-loan fee, used when Night or Day is Short.", "borrow-input"),
-                            dcc.Input(id="borrow-input", type="number", min=0, max=50, step=0.01, value=DEFAULT_BORROW_RATE, debounce=True, className="finance-input"),
+                            _label("Borrow %", "Annual stock-loan fee when leverage is negative.", "borrow-input"),
+                            _num("borrow-input", DEFAULT_BORROW_RATE, min_v=0, max_v=50, step=0.01),
                         ],
                     ),
                     html.Div(
                         className="control-group finance-field",
                         children=[
                             _label("Tax %", "Simplified short-term tax on winning days. 0 = pre-tax.", "tax-input"),
-                            dcc.Input(id="tax-input", type="number", min=0, max=60, step=1, value=0, debounce=True, className="finance-input"),
+                            _num("tax-input", 0, min_v=0, max_v=60, step=1),
                         ],
                     ),
                     html.Div(
                         className="control-group finance-field",
                         children=[
                             _label("Skip VIX", "Skip overnight when prior VIX close is above this. 0 = off.", "vix-input"),
-                            dcc.Input(id="vix-input", type="number", min=0, max=100, step=1, value=0, debounce=True, className="finance-input"),
+                            _num("vix-input", 0, min_v=0, max_v=100, step=1),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group",
+                        children=[
+                            _label("Benchmark", "Show buy & hold of a selected ticker."),
+                            html.Div(
+                                className="ticker-row",
+                                children=[
+                                    dcc.Checklist(
+                                        id="bench-toggle",
+                                        options=[{"label": "On", "value": "on"}],
+                                        value=["on"],
+                                        className="bench-toggle",
+                                    ),
+                                    dcc.Dropdown(
+                                        id="bench-ticker",
+                                        options=options,
+                                        value=bench,
+                                        clearable=False,
+                                        searchable=True,
+                                        className="custom-dropdown compact-dropdown",
+                                    ),
+                                ],
+                            ),
                         ],
                     ),
                 ],
@@ -265,8 +264,20 @@ def create_layout(
                 ],
             ),
             html.Div(id="metrics-container", className="metrics-container"),
+            html.Div(
+                className="optimizer",
+                children=[
+                    html.Button("Optimize Sharpe", id="btn-optimize", className="ticker-btn ticker-btn-refresh", n_clicks=0),
+                    html.Button("Apply best", id="btn-apply", className="ticker-btn", n_clicks=0),
+                    dcc.Loading(
+                        html.Div(id="opt-result", className="opt-result", children="Searches all tickers and leverage −2…2 in 0.1x steps. 0 is cash."),
+                        type="dot",
+                    ),
+                    dcc.Store(id="opt-store"),
+                ],
+            ),
             html.P(
-                "Hover a label for assumptions. Defaults: long overnight and day, 1x, SGOV cash, 1 bp cost.",
+                "Hover a label for assumptions. Negative leverage is short. Combined = night session + day session.",
                 className="footnote",
             ),
         ],
@@ -276,10 +287,41 @@ def create_layout(
 
 
 def _period_classes(active: str) -> list[str]:
-    return [
-        "period-btn period-btn-active" if p == active else "period-btn"
-        for p in PERIODS
-    ]
+    return ["period-btn period-btn-active" if p == active else "period-btn" for p in PERIODS]
+
+
+def _leg_text(ticker: str, lev: float | None) -> str:
+    value = 0.0 if lev is None else float(lev)
+    if ticker == CASH_ASSET or abs(value) < 1e-12:
+        return "cash"
+    return f"{ticker} {value:+.1f}x"
+
+
+def _leg_frame(
+    symbol: str | None,
+    other: str | None,
+    data_cache: dict[str, pd.DataFrame],
+    market_cache: dict[str, pd.DataFrame | None],
+) -> pd.DataFrame | None:
+    if symbol in data_cache:
+        return data_cache[symbol]
+    if other in data_cache:
+        return data_cache[other]
+    cash = market_cache.get("cash")
+    if cash is not None and not cash.empty:
+        return cash
+    return None
+
+
+def _assumptions(margin, cash_mode, cost, borrow, tax, vix) -> dict:
+    return {
+        "margin_rate": DEFAULT_MARGIN_RATE if margin is None else margin,
+        "use_cash": cash_mode != "none",
+        "cost_bps": DEFAULT_COST_BPS if cost is None else cost,
+        "borrow_rate": DEFAULT_BORROW_RATE if borrow is None else borrow,
+        "tax_rate": 0.0 if tax is None else tax,
+        "vix_max": None if not vix else vix,
+    }
 
 
 def register_callbacks(
@@ -304,7 +346,6 @@ def register_callbacks(
         current, start, end = args[-3], args[-2], args[-1]
         triggered = ctx.triggered_id
         period = triggered.removeprefix("btn-") if triggered else (current or "1y")
-
         if period == "custom":
             start = start or calculate_date_range("1y", data_cache)[0]
             end = end or calculate_date_range("1y", data_cache)[1]
@@ -312,12 +353,15 @@ def register_callbacks(
         else:
             start, end = calculate_date_range(period, data_cache)
             picker_class = "date-picker date-picker-hidden"
-
         return period, picker_class, start, end, *_period_classes(period)
 
     @app.callback(
-        Output("symbol-dropdown", "options"),
-        Output("symbol-dropdown", "value"),
+        Output("night-ticker", "options"),
+        Output("day-ticker", "options"),
+        Output("bench-ticker", "options"),
+        Output("night-ticker", "value", allow_duplicate=True),
+        Output("day-ticker", "value", allow_duplicate=True),
+        Output("bench-ticker", "value"),
         Output("ticker-status", "children"),
         Output("ticker-input", "value"),
         Output("data-revision", "data"),
@@ -326,57 +370,54 @@ def register_callbacks(
         Input("btn-refresh", "n_clicks"),
         Input("ticker-input", "n_submit"),
         State("ticker-input", "value"),
-        State("symbol-dropdown", "value"),
+        State("night-ticker", "value"),
+        State("day-ticker", "value"),
+        State("bench-ticker", "value"),
         State("data-revision", "data"),
         prevent_initial_call=True,
     )
-    def manage_tickers(_add, _remove, _refresh, _submit, new_ticker, current, revision):
+    def manage_tickers(_add, _remove, _refresh, _submit, new_ticker, night, day, bench, revision):
         revision = (revision or 0) + 1
         triggered = ctx.triggered_id
 
+        def pack(tickers, n, d, b, status, inp, rev):
+            sess = session_dropdown_options(tickers, name_cache)
+            bench_opts = dropdown_options(tickers, name_cache)
+            return sess, sess, bench_opts, n, d, b, status, inp, rev
+
         with cache_lock:
             tickers = list(data_cache) or load_tickers()
-
             if triggered in {"btn-add", "ticker-input"}:
                 symbol = normalize_ticker(new_ticker)
                 if not symbol:
-                    return no_update, no_update, "Enter a valid ticker symbol", no_update, no_update
+                    return pack(tickers, no_update, no_update, no_update, "Enter a valid ticker symbol", no_update, no_update)
                 if symbol in data_cache:
-                    return (
-                        dropdown_options(tickers, name_cache),
-                        symbol,
-                        f"{symbol} already loaded",
-                        "",
-                        no_update,
-                    )
+                    return pack(tickers, symbol, day, bench, f"{symbol} already loaded", "", no_update)
                 df = fetch_symbol(symbol)
                 if df is None:
-                    return no_update, no_update, f"Could not load {symbol}", no_update, no_update
+                    return pack(tickers, no_update, no_update, no_update, f"Could not load {symbol}", no_update, no_update)
                 data_cache[symbol] = df
                 name_cache[symbol] = resolve_name(symbol)
                 tickers = list(data_cache)
                 save_tickers(tickers)
-                return (
-                    dropdown_options(tickers, name_cache),
-                    symbol,
-                    f"Added {symbol}",
-                    "",
-                    revision,
-                )
+                return pack(tickers, symbol, day, bench, f"Added {symbol}", "", revision)
 
             if triggered == "btn-remove":
-                if not current or current not in data_cache:
-                    return no_update, no_update, "Nothing to remove", no_update, no_update
+                if not night or night == CASH_ASSET or night not in data_cache:
+                    return pack(tickers, no_update, no_update, no_update, "Nothing to remove", no_update, no_update)
                 if len(data_cache) <= 1:
-                    return no_update, no_update, "Keep at least one ticker", no_update, no_update
-                del data_cache[current]
-                name_cache.pop(current, None)
+                    return pack(tickers, no_update, no_update, no_update, "Keep at least one ticker", no_update, no_update)
+                del data_cache[night]
+                name_cache.pop(night, None)
                 tickers = list(data_cache)
                 save_tickers(tickers)
-                return (
-                    dropdown_options(tickers, name_cache),
-                    tickers[0],
-                    f"Removed {current}",
+                fallback = tickers[0]
+                return pack(
+                    tickers,
+                    fallback,
+                    day if day in tickers else fallback,
+                    bench if bench in tickers else fallback,
+                    f"Removed {night}",
                     no_update,
                     revision,
                 )
@@ -384,12 +425,14 @@ def register_callbacks(
             loaded = refresh_cache(data_cache, name_cache, list(data_cache) or load_tickers())
             market_cache.update(load_market_data())
             if not loaded:
-                return [], None, "Refresh failed — no data", no_update, revision
+                return pack([], None, None, None, "Refresh failed — no data", no_update, revision)
             save_tickers(loaded)
-            selected = current if current in loaded else loaded[0]
-            return (
-                dropdown_options(loaded, name_cache),
-                selected,
+            fallback = loaded[0]
+            return pack(
+                loaded,
+                night if night == CASH_ASSET or night in loaded else fallback,
+                day if day == CASH_ASSET or day in loaded else fallback,
+                bench if bench in loaded else fallback,
                 f"Refreshed {len(loaded)} tickers",
                 no_update,
                 revision,
@@ -398,78 +441,110 @@ def register_callbacks(
     @app.callback(
         Output("perf-graph", "figure"),
         Output("metrics-container", "children"),
-        Input("symbol-dropdown", "value"),
+        Input("night-ticker", "value"),
+        Input("day-ticker", "value"),
+        Input("night-lev", "value"),
+        Input("day-lev", "value"),
         Input("date-range", "start_date"),
         Input("date-range", "end_date"),
         Input("data-revision", "data"),
-        Input("leverage-input", "value"),
         Input("margin-input", "value"),
-        Input("night-dropdown", "value"),
-        Input("day-dropdown", "value"),
         Input("cash-dropdown", "value"),
         Input("cost-input", "value"),
         Input("borrow-input", "value"),
         Input("tax-input", "value"),
         Input("vix-input", "value"),
+        Input("bench-toggle", "value"),
+        Input("bench-ticker", "value"),
     )
     def update_dashboard(
-        symbol: str | None,
-        start: str | None,
-        end: str | None,
-        _revision,
-        leverage: float | None,
-        margin_rate: float | None,
-        night: str | None,
-        day: str | None,
-        cash_mode: str | None,
-        cost_bps: float | None,
-        borrow_rate: float | None,
-        tax_rate: float | None,
-        vix_max: float | None,
+        night, day, night_lev, day_lev, start, end, _revision,
+        margin, cash_mode, cost, borrow, tax, vix, bench_on, bench,
     ):
         with cache_lock:
-            if not symbol or symbol not in data_cache:
+            night_df = _leg_frame(night, day, data_cache, market_cache)
+            day_df = _leg_frame(day, night, data_cache, market_cache)
+            if night_df is None or day_df is None:
                 return _empty_figure("No data available"), html.Div()
             if not start or not end:
                 return _empty_figure("Select date range"), html.Div()
-
             try:
-                lev = 1.0 if leverage is None else leverage
-                cost = DEFAULT_COST_BPS if cost_bps is None else cost_bps
-                df = apply_assumptions(
-                    data_cache[symbol],
+                show_bench = bool(bench_on) and bench in data_cache
+                book = build_book(
+                    night_df,
+                    day_df,
                     market_cache.get("cash"),
                     market_cache.get("vix"),
-                    leverage=lev,
-                    margin_rate=DEFAULT_MARGIN_RATE if margin_rate is None else margin_rate,
-                    short_overnight=(night == "short"),
-                    short_intraday=(day == "short"),
-                    use_cash=(cash_mode != "none"),
-                    cost_bps=cost,
-                    borrow_rate=DEFAULT_BORROW_RATE if borrow_rate is None else borrow_rate,
-                    tax_rate=0.0 if tax_rate is None else tax_rate,
-                    vix_max=None if not vix_max else vix_max,
+                    data_cache[bench] if show_bench else None,
+                    night_lev=0.0 if night == CASH_ASSET else (1.0 if night_lev is None else night_lev),
+                    day_lev=0.0 if day == CASH_ASSET else (1.0 if day_lev is None else day_lev),
+                    **_assumptions(margin, cash_mode, cost, borrow, tax, vix),
                 )
-                filtered = apply_round_trip_cost(slice_range(df, start, end), cost, lev)
-                if filtered.empty:
+                window = book[(book["Date"] >= start) & (book["Date"] <= end)]
+                if window.empty:
                     return _empty_figure("No data in range"), html.Div()
-                short_overnight = night == "short"
-                short_intraday = day == "short"
                 return (
-                    _performance_figure(
-                        get_cumulative_series(filtered),
-                        short_overnight=short_overnight,
-                        short_intraday=short_intraday,
-                    ),
-                    _metrics_display(
-                        calculate_metrics(filtered, start, end),
-                        short_overnight=short_overnight,
-                        short_intraday=short_intraday,
-                    ),
+                    _performance_figure(get_cumulative_series(window), show_bench, bench),
+                    _metrics_display(calculate_metrics(window, start, end), show_bench, bench),
                 )
             except Exception as exc:
                 log.exception("Dashboard update failed")
                 return _empty_figure(f"Error: {exc}"), html.Div()
+
+    @app.callback(
+        Output("opt-result", "children"),
+        Output("opt-store", "data"),
+        Input("btn-optimize", "n_clicks"),
+        State("date-range", "start_date"),
+        State("date-range", "end_date"),
+        State("margin-input", "value"),
+        State("cash-dropdown", "value"),
+        State("cost-input", "value"),
+        State("borrow-input", "value"),
+        State("tax-input", "value"),
+        State("vix-input", "value"),
+        prevent_initial_call=True,
+    )
+    def run_optimize(_n, start, end, margin, cash_mode, cost, borrow, tax, vix):
+        if not start or not end:
+            return "Select a date range first.", no_update
+        try:
+            with cache_lock:
+                best = optimize_book(
+                    data_cache,
+                    market_cache.get("cash"),
+                    market_cache.get("vix"),
+                    start,
+                    end,
+                    **_assumptions(margin, cash_mode, cost, borrow, tax, vix),
+                )
+        except Exception:
+            log.exception("Optimizer failed")
+            return "Optimizer failed.", no_update
+        text = (
+            f"Best Sharpe {best['sharpe']:.2f}: "
+            f"night {_leg_text(best['night'], best['night_lev'])}, "
+            f"day {_leg_text(best['day'], best['day_lev'])}"
+        )
+        return text, best
+
+    @app.callback(
+        Output("night-ticker", "value", allow_duplicate=True),
+        Output("day-ticker", "value", allow_duplicate=True),
+        Output("night-lev", "value"),
+        Output("day-lev", "value"),
+        Input("btn-apply", "n_clicks"),
+        State("opt-store", "data"),
+        prevent_initial_call=True,
+    )
+    def apply_best(_n, best):
+        if not best:
+            return no_update, no_update, no_update, no_update
+        night = CASH_ASSET if best.get("night") == CASH_ASSET or float(best.get("night_lev") or 0) == 0 else best["night"]
+        day = CASH_ASSET if best.get("day") == CASH_ASSET or float(best.get("day_lev") or 0) == 0 else best["day"]
+        night_lev = 0.0 if night == CASH_ASSET else best["night_lev"]
+        day_lev = 0.0 if day == CASH_ASSET else best["day_lev"]
+        return night, day, night_lev, day_lev
 
 
 def _empty_figure(message: str) -> go.Figure:
@@ -490,17 +565,16 @@ def _empty_figure(message: str) -> go.Figure:
     return fig
 
 
-def _performance_figure(
-    data: pd.DataFrame,
-    short_overnight: bool = False,
-    short_intraday: bool = False,
-) -> go.Figure:
+def _performance_figure(data: pd.DataFrame, show_bench: bool, bench: str | None) -> go.Figure:
     fig = go.Figure()
-    for key, name, dash in (
-        ("overnight", ("Short " if short_overnight else "") + "Overnight", "solid"),
-        ("intraday", ("Short " if short_intraday else "") + "Intraday", "solid"),
-        ("buy_hold", "Buy & Hold", "dash"),
-    ):
+    traces = [
+        ("combined", "Combined", "solid"),
+        ("overnight", "Overnight", "solid"),
+        ("intraday", "Day", "solid"),
+    ]
+    if show_bench:
+        traces.append(("buy_hold", f"{bench} buy & hold", "dash"))
+    for key, name, dash in traces:
         fig.add_trace(
             go.Scatter(
                 x=data["Date"],
@@ -533,18 +607,16 @@ def _performance_figure(
     return fig
 
 
-def _metrics_display(
-    metrics: dict[str, dict[str, float]],
-    short_overnight: bool = False,
-    short_intraday: bool = False,
-) -> html.Div:
-    cards = (
-        ("overnight", ("Short " if short_overnight else "") + "Overnight", "Close → Open", "metric-card-overnight"),
-        ("intraday", ("Short " if short_intraday else "") + "Intraday", "Open → Close", "metric-card-intraday"),
-        ("buy_hold", "Buy & Hold", "Close → Close", "metric-card-buyhold"),
-    )
+def _metrics_display(metrics: dict[str, dict[str, float]], show_bench: bool, bench: str | None) -> html.Div:
+    cards = [
+        ("combined", "Combined", "Night + day", "metric-card-overnight"),
+        ("overnight", "Overnight", "Close → Open", "metric-card-intraday"),
+        ("intraday", "Day", "Open → Close", "metric-card-intraday"),
+    ]
+    if show_bench:
+        cards.append(("buy_hold", f"{bench} B&H", "Close → Close", "metric-card-buyhold"))
     return html.Div(
-        className="metrics-grid",
+        className="metrics-grid" + (" metrics-grid-4" if show_bench else ""),
         children=[
             html.Div(
                 className=f"metric-card {css}",

@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Lock
 
+import numpy as np
 import pandas as pd
 import yfinance as yf
 
@@ -24,8 +25,13 @@ DEFAULT_MARGIN_RATE = 12.325
 MARGIN_DAYCOUNT = 360
 DEFAULT_COST_BPS = 1.0  # spread/slippage per side; Schwab/IB US ETF commissions are $0
 DEFAULT_BORROW_RATE = 0.30  # annual stock-loan fee, liquid ETFs
+OPT_STEP = 0.1
+OPT_LEVS = tuple(round(-2.0 + i * OPT_STEP, 1) for i in range(41))
+MIN_OPT_OBS = 20
+MIN_OPT_ANN_VOL = 0.05  # ignore cash-like books whose Sharpe is dominated by tiny volatility
 CASH_PRIMARY = "SGOV"
 CASH_FALLBACK = "BIL"
+CASH_ASSET = "CASH"
 VIX_SYMBOL = "^VIX"
 
 cache_lock = Lock()
@@ -86,6 +92,13 @@ def dropdown_options(
         label = f"{symbol} — {name}" if name and name != symbol else symbol
         options.append({"label": label, "value": symbol})
     return options
+
+
+def session_dropdown_options(
+    tickers: list[str],
+    names: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
+    return [{"label": "Cash — SGOV/BIL", "value": CASH_ASSET}, *dropdown_options(tickers, names)]
 
 
 def _flatten(df: pd.DataFrame) -> pd.DataFrame:
@@ -150,6 +163,289 @@ def apply_leverage(
     margin_rate: float = DEFAULT_MARGIN_RATE,
 ) -> pd.DataFrame:
     return apply_assumptions(df, leverage=leverage, margin_rate=margin_rate)
+
+
+def _align_on_dates(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    dates = frames[0][["Date"]]
+    for frame in frames[1:]:
+        dates = dates.merge(frame[["Date"]], on="Date", how="inner")
+    return dates.sort_values("Date").reset_index(drop=True)
+
+
+def _session_pnl(
+    asset: pd.Series,
+    cash: pd.Series,
+    leverage: float,
+    cal_days: pd.Series,
+    *,
+    overnight: bool,
+    margin_rate: float,
+    borrow_rate: float,
+    cost_bps: float,
+    skip: pd.Series | None = None,
+) -> pd.Series:
+    lev = float(leverage or 0.0)
+    mag = abs(lev)
+    skip = skip if skip is not None else pd.Series(False, index=asset.index)
+    held = (~skip) & (mag > 0)
+    finance = (max(mag - 1.0, 0.0) * (margin_rate / 100) * cal_days / MARGIN_DAYCOUNT) if overnight else 0.0
+    borrow = (mag * (borrow_rate / 100) * (cal_days if overnight else 1) / MARGIN_DAYCOUNT) if lev < 0 else 0.0
+    cost = 2 * (cost_bps / 10_000) * mag
+    pnl = lev * asset - finance - borrow - cost
+    return pnl.where(held, cash)
+
+
+def build_book(
+    night_df: pd.DataFrame,
+    day_df: pd.DataFrame,
+    cash: pd.DataFrame | None = None,
+    vix: pd.DataFrame | None = None,
+    bench_df: pd.DataFrame | None = None,
+    *,
+    night_lev: float = 1.0,
+    day_lev: float = 1.0,
+    margin_rate: float = DEFAULT_MARGIN_RATE,
+    use_cash: bool = True,
+    cost_bps: float = DEFAULT_COST_BPS,
+    borrow_rate: float = DEFAULT_BORROW_RATE,
+    tax_rate: float = 0.0,
+    vix_max: float | None = None,
+) -> pd.DataFrame:
+    """Build overnight, day, combined, and optional benchmark series on shared dates."""
+    frames = [night_df, day_df]
+    if bench_df is not None:
+        frames.append(bench_df)
+    dates = _align_on_dates(frames)
+    night = dates.merge(night_df, on="Date", how="left")
+    day = dates.merge(day_df, on="Date", how="left")
+    cash_leg = _align_cash(dates, cash if use_cash else None)
+    cal_days = dates["Date"].diff().dt.days.fillna(1).clip(lower=1)
+
+    skip = pd.Series(False, index=dates.index)
+    if vix_max and vix is not None and not vix.empty:
+        vx = dates.merge(vix, on="Date", how="left")["vix"].ffill()
+        skip = vx.shift(1).gt(float(vix_max)).fillna(False)
+
+    night_only = _session_pnl(
+        night["overnight_return"], cash_leg["cash_overnight"], night_lev, cal_days,
+        overnight=True, margin_rate=margin_rate, borrow_rate=borrow_rate, cost_bps=cost_bps, skip=skip,
+    )
+    day_only = _session_pnl(
+        day["intraday_return"], cash_leg["cash_intraday"], day_lev, cal_days,
+        overnight=False, margin_rate=margin_rate, borrow_rate=borrow_rate, cost_bps=cost_bps,
+    )
+    # Full sleeves: traded session plus cash in the idle session.
+    overnight = night_only + (cash_leg["cash_intraday"] if night_lev != 0 else 0.0)
+    overnight = overnight.where(~skip, cash_leg["cash_overnight"] + cash_leg["cash_intraday"])
+    intraday = day_only + (cash_leg["cash_overnight"] if day_lev != 0 else 0.0)
+    combined = night_only + day_only
+
+    if bench_df is not None:
+        bench = dates.merge(bench_df, on="Date", how="left")["buy_hold_return"].fillna(0.0)
+        if not dates.empty:
+            trip = 2 * (cost_bps / 10_000)
+            bench = bench.copy()
+            bench.iloc[0] -= trip / 2
+            bench.iloc[-1] -= trip / 2
+    else:
+        bench = pd.Series(0.0, index=dates.index)
+
+    out = dates.copy()
+    out["night_session"] = night_only
+    out["day_session"] = day_only
+    out["overnight_return"] = _after_tax(overnight, tax_rate)
+    out["intraday_return"] = _after_tax(intraday, tax_rate)
+    out["combined_return"] = _after_tax(combined, tax_rate)
+    out["buy_hold_return"] = _after_tax(bench, tax_rate)
+    out["overnight_index"] = (1 + out["overnight_return"]).cumprod()
+    out["intraday_index"] = (1 + out["intraday_return"]).cumprod()
+    out["combined_index"] = (1 + out["combined_return"]).cumprod()
+    out["buy_hold_index"] = (1 + out["buy_hold_return"]).cumprod()
+    return out
+
+
+def _sharpe_array(returns: np.ndarray, min_obs: int) -> tuple[float, float] | None:
+    """Return (robust rank score, plain Sharpe). Rank uses a volatility floor."""
+    scored = _sharpe_columns(returns.reshape(-1, 1), min_obs)
+    if scored is None:
+        return None
+    rank, sharpe, valid = scored
+    if not valid[0]:
+        return None
+    return float(rank[0]), float(sharpe[0])
+
+
+def _sharpe_columns(returns: np.ndarray, min_obs: int) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Column-wise robust rank and plain Sharpe. Invalid columns are marked False."""
+    if returns.size == 0:
+        return None
+    finite = np.isfinite(returns)
+    counts = finite.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if finite.all():
+            mean = returns.mean(axis=0)
+            vol = returns.std(axis=0, ddof=1)
+        else:
+            filled = np.where(finite, returns, np.nan)
+            mean = np.nanmean(filled, axis=0)
+            vol = np.nanstd(filled, axis=0, ddof=1)
+        scale = 252**0.5
+        sharpe = mean / vol * scale
+        rank = mean / np.maximum(vol, MIN_OPT_ANN_VOL / scale) * scale
+    valid = (counts >= min_obs) & np.isfinite(mean) & np.isfinite(vol) & (vol > 0) & np.isfinite(sharpe) & np.isfinite(rank)
+    return rank, sharpe, valid
+
+
+def _session_matrices(
+    df: pd.DataFrame,
+    cash: pd.DataFrame | None,
+    vix: pd.DataFrame | None,
+    start: str,
+    end: str,
+    assumptions: dict,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    lookback = (pd.Timestamp(start) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+    base = (
+        slice_range(df, lookback, end)
+        .drop_duplicates("Date")
+        .sort_values("Date")
+        .reset_index(drop=True)
+    )
+    empty = np.array([], dtype="datetime64[ns]")
+    if base.empty:
+        return empty, np.empty((0, len(OPT_LEVS))), np.empty((0, len(OPT_LEVS)))
+
+    cash_leg = _align_cash(base, cash if assumptions.get("use_cash", True) else None)
+    cal_days = base["Date"].diff().dt.days.fillna(1).clip(lower=1)
+    skip = pd.Series(False, index=base.index)
+    vix_max = assumptions.get("vix_max")
+    if vix_max and vix is not None and not vix.empty:
+        vx = base[["Date"]].merge(vix, on="Date", how="left")["vix"].ffill()
+        skip = vx.shift(1).gt(float(vix_max)).fillna(False)
+    window = (base["Date"] >= start) & (base["Date"] <= end)
+    dates = base.loc[window, "Date"].to_numpy(dtype="datetime64[ns]")
+    kwargs = {
+        "margin_rate": float(
+            DEFAULT_MARGIN_RATE if assumptions.get("margin_rate") is None else assumptions.get("margin_rate")
+        ),
+        "borrow_rate": float(
+            DEFAULT_BORROW_RATE if assumptions.get("borrow_rate") is None else assumptions.get("borrow_rate")
+        ),
+        "cost_bps": float(DEFAULT_COST_BPS if assumptions.get("cost_bps") is None else assumptions.get("cost_bps")),
+    }
+    night_asset = base["overnight_return"].to_numpy(dtype=float)
+    day_asset = base["intraday_return"].to_numpy(dtype=float)
+    cash_on = cash_leg["cash_overnight"].to_numpy(dtype=float)
+    cash_day = cash_leg["cash_intraday"].to_numpy(dtype=float)
+    cal = cal_days.to_numpy(dtype=float)
+    skip_mask = skip.to_numpy(dtype=bool)
+    in_window = window.to_numpy(dtype=bool)
+    night_cols = []
+    day_cols = []
+    for lev in OPT_LEVS:
+        night_cols.append(
+            _session_array(
+                night_asset, cash_on, lev, cal, overnight=True, skip=skip_mask, **kwargs
+            )[in_window]
+        )
+        day_cols.append(
+            _session_array(
+                day_asset, cash_day, lev, cal, overnight=False, skip=None, **kwargs
+            )[in_window]
+        )
+    return dates, np.column_stack(night_cols), np.column_stack(day_cols)
+
+
+def _session_array(
+    asset: np.ndarray,
+    cash: np.ndarray,
+    leverage: float,
+    cal_days: np.ndarray,
+    *,
+    overnight: bool,
+    margin_rate: float,
+    borrow_rate: float,
+    cost_bps: float,
+    skip: np.ndarray | None = None,
+) -> np.ndarray:
+    lev = float(leverage or 0.0)
+    mag = abs(lev)
+    held = mag > 0
+    if skip is not None:
+        held = held & ~skip
+    finance = (max(mag - 1.0, 0.0) * (margin_rate / 100) * cal_days / MARGIN_DAYCOUNT) if overnight else 0.0
+    borrow = (mag * (borrow_rate / 100) * (cal_days if overnight else 1.0) / MARGIN_DAYCOUNT) if lev < 0 else 0.0
+    cost = 2 * (cost_bps / 10_000) * mag
+    pnl = lev * asset - finance - borrow - cost
+    return np.where(held, pnl, cash)
+
+
+def optimize_book(
+    data_cache: dict[str, pd.DataFrame],
+    cash: pd.DataFrame | None,
+    vix: pd.DataFrame | None,
+    start: str,
+    end: str,
+    **assumptions: float | bool | None,
+) -> dict[str, float | str]:
+    """Search tickers and 0.1x leverage steps for the best combined Sharpe."""
+    tickers = [t for t, df in data_cache.items() if df is not None and not df.empty]
+    fallback = {"night": tickers[0] if tickers else "", "day": tickers[0] if tickers else "", "night_lev": 1.0, "day_lev": 1.0, "sharpe": 0.0}
+    if not tickers or not start or not end:
+        return fallback
+
+    tradeable = [t for t in tickers if t not in {CASH_PRIMARY, CASH_FALLBACK}] or tickers
+    sessions = {
+        symbol: _session_matrices(data_cache[symbol], cash, vix, start, end, assumptions)
+        for symbol in tradeable
+    }
+    tax_rate = min(max(float(assumptions.get("tax_rate") or 0.0), 0.0), 100.0)
+    best: dict[str, float | str] | None = None
+    best_rank = float("-inf")
+    cash_night = tradeable[0]
+    cash_day = tradeable[0]
+
+    for night in tradeable:
+        n_dates, n_night, _n_day = sessions[night]
+        if n_dates.size == 0:
+            continue
+        for day in tradeable:
+            d_dates, _d_night, d_day = sessions[day]
+            if d_dates.size == 0:
+                continue
+            common, n_idx, d_idx = np.intersect1d(n_dates, d_dates, return_indices=True)
+            min_obs = min(MIN_OPT_OBS, max(5, int(common.size)))
+            if common.size < 5:
+                continue
+            night_mat = n_night[n_idx]
+            day_mat = d_day[d_idx]
+            for i, night_lev in enumerate(OPT_LEVS):
+                if night_lev == 0.0 and night != cash_night:
+                    continue
+                combo = night_mat[:, [i]] + day_mat
+                if tax_rate:
+                    combo = np.where(combo > 0, combo * (1 - tax_rate / 100), combo)
+                scored = _sharpe_columns(combo, min_obs)
+                if scored is None:
+                    continue
+                ranks, sharpes, valid = scored
+                for j, day_lev in enumerate(OPT_LEVS):
+                    if not valid[j]:
+                        continue
+                    if day_lev == 0.0 and day != cash_day:
+                        continue
+                    if night_lev == 0.0 and day_lev == 0.0:
+                        continue
+                    if float(ranks[j]) > best_rank:
+                        best_rank = float(ranks[j])
+                        best = {
+                            "night": CASH_ASSET if night_lev == 0.0 else night,
+                            "day": CASH_ASSET if day_lev == 0.0 else day,
+                            "night_lev": night_lev,
+                            "day_lev": day_lev,
+                            "sharpe": float(sharpes[j]),
+                        }
+    return best or fallback
 
 
 def _align_cash(df: pd.DataFrame, cash: pd.DataFrame | None) -> pd.DataFrame:
@@ -394,8 +690,9 @@ def slice_range(df: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
 def calculate_metrics(df: pd.DataFrame, start: str, end: str) -> dict[str, dict[str, float]]:
     filtered = slice_range(df, start, end)
     empty = {"return": 0.0, "ann_return": 0.0, "sharpe": 0.0}
+    keys = ("combined", "overnight", "intraday", "buy_hold")
     if filtered.empty:
-        return {"overnight": empty.copy(), "intraday": empty.copy(), "buy_hold": empty.copy()}
+        return {key: empty.copy() for key in keys}
 
     span_days = max(int((filtered["Date"].iloc[-1] - filtered["Date"].iloc[0]).days), 1)
     years = span_days / 365.25
@@ -409,22 +706,22 @@ def calculate_metrics(df: pd.DataFrame, start: str, end: str) -> dict[str, dict[
         sharpe = float(rets.mean() / vol * (252**0.5)) if vol > 0 else 0.0
         return {"return": total, "ann_return": ann, "sharpe": sharpe}
 
-    return {
-        "overnight": for_strategy("overnight_index", "overnight_return"),
-        "intraday": for_strategy("intraday_index", "intraday_return"),
-        "buy_hold": for_strategy("buy_hold_index", "buy_hold_return"),
-    }
+    out = {}
+    for key in keys:
+        index_col, return_col = f"{key}_index", f"{key}_return"
+        if index_col in filtered.columns:
+            out[key] = for_strategy(index_col, return_col)
+        else:
+            out[key] = empty.copy()
+    return out
 
 
 def get_cumulative_series(df: pd.DataFrame) -> pd.DataFrame:
+    cols = ["Date", "combined", "overnight", "intraday", "buy_hold"]
     if df.empty:
-        return pd.DataFrame(columns=["Date", "overnight", "intraday", "buy_hold"])
-
-    return pd.DataFrame(
-        {
-            "Date": df["Date"],
-            "overnight": df["overnight_index"] / df["overnight_index"].iloc[0] - 1,
-            "intraday": df["intraday_index"] / df["intraday_index"].iloc[0] - 1,
-            "buy_hold": df["buy_hold_index"] / df["buy_hold_index"].iloc[0] - 1,
-        }
-    )
+        return pd.DataFrame(columns=cols)
+    out = {"Date": df["Date"]}
+    for key in cols[1:]:
+        index_col = f"{key}_index"
+        out[key] = df[index_col] / df[index_col].iloc[0] - 1 if index_col in df.columns else 0.0
+    return pd.DataFrame(out)

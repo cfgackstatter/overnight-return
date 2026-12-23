@@ -66,7 +66,8 @@ body {
 }
 
 .control-group-ticker {
-    flex: 1 1 420px;
+    flex: 1 1 180px;
+    min-width: 160px;
 }
 
 .ticker-row {
@@ -152,6 +153,11 @@ body {
     width: 92px;
 }
 
+.ticker-row .compact-dropdown {
+    width: 220px;
+    min-width: 160px;
+}
+
 .control-label[title] {
     cursor: help;
     border-bottom: 1px dotted #aaa;
@@ -224,10 +230,11 @@ body {
 
 .graph-wrap {
     flex: 1 1 auto;
-    min-height: 320px;
+    min-height: 180px;
     position: relative;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
 }
 
 .graph-wrap > div,
@@ -265,6 +272,8 @@ body {
 }
 
 .metrics-container {
+    position: relative;
+    z-index: 1;
     padding: 6px 16px 8px;
     background: white;
 }
@@ -273,6 +282,10 @@ body {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 8px;
+}
+
+.metrics-grid-4 {
+    grid-template-columns: repeat(4, 1fr);
 }
 
 .metric-card {
@@ -328,6 +341,26 @@ body {
     padding: 0 16px 8px;
     font-size: 11px;
     color: #888;
+}
+
+.optimizer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 16px 6px;
+    flex-wrap: wrap;
+}
+
+.opt-result {
+    font-size: 12px;
+    color: #555;
+}
+
+.bench-toggle {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    font-size: 12px;
 }
 
 ._dash-loading {
@@ -403,7 +436,8 @@ body {
         flex: 1 1 100%;
     }
 
-    .metrics-grid {
+    .metrics-grid,
+    .metrics-grid-4 {
         grid-template-columns: 1fr;
         gap: 8px;
     }
