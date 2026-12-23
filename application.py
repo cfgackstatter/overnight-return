@@ -10,7 +10,7 @@ import os
 
 from dash import Dash
 
-from data_utils import load_all_data, load_names, load_tickers
+from data_utils import load_all_data, load_market_data, load_names, load_tickers
 from layout import create_layout
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -26,9 +26,10 @@ app.title = "Day vs Night Returns"
 log.info("Loading historical data...")
 data_cache = load_all_data(load_tickers())
 name_cache = load_names(list(data_cache))
+market_cache = load_market_data()
 log.info("Data loading complete (%s tickers)", len(data_cache))
 
-app.layout = create_layout(app, data_cache, name_cache)
+app.layout = create_layout(app, data_cache, name_cache, market_cache)
 application = app.server
 
 if __name__ == "__main__":

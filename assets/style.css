@@ -1,78 +1,87 @@
-/* Global styles */
 * {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
 }
 
+html,
+body,
+#react-entry-point {
+    height: 100%;
+}
+
 body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background: #f5f5f5;
-    padding: 20px;
+    padding: 8px;
 }
 
-/* Container */
 .container {
-    max-width: 1100px;
+    max-width: 1200px;
+    min-height: calc(100vh - 16px);
     margin: 0 auto;
     background: #ffffff;
     border-radius: 8px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
     overflow: hidden;
+    display: flex;
+    flex-direction: column;
 }
 
-/* Header */
 .header {
     background: #2c3e50;
-    padding: 20px 30px;
+    padding: 10px 16px;
     color: white;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
 }
 
 .title {
-    font-size: 22px;
+    font-size: 18px;
     font-weight: 600;
     margin: 0;
     letter-spacing: -0.3px;
 }
 
 .subtitle {
-    margin: 6px 0 0;
-    font-size: 13px;
+    margin: 0;
+    font-size: 12px;
     color: #d0d7de;
     font-weight: 400;
 }
 
-/* Controls section */
 .controls {
-    padding: 20px 30px;
+    padding: 8px 16px;
     background: #fafafa;
     border-bottom: 1px solid #e0e0e0;
     display: flex;
-    gap: 20px;
+    gap: 12px;
     align-items: flex-end;
-    justify-content: space-between;
+    flex-wrap: wrap;
 }
 
 .control-group {
-    min-width: 200px;
+    min-width: 0;
 }
 
-.control-group-left {
-    flex: 1 1 360px;
-    min-width: 280px;
-    max-width: 560px;
+.control-group-ticker {
+    flex: 1 1 420px;
 }
 
-.ticker-manage {
+.ticker-row {
     display: flex;
     gap: 6px;
-    margin-top: 8px;
     align-items: center;
 }
 
+.ticker-row .custom-dropdown {
+    flex: 1 1 220px;
+    min-width: 180px;
+}
+
 .ticker-input {
-    flex: 1;
-    min-width: 0;
+    width: 72px;
     height: 32px;
     padding: 0 8px;
     border: 1px solid #ccc;
@@ -83,7 +92,7 @@ body {
 
 .ticker-btn {
     height: 32px;
-    padding: 0 10px;
+    padding: 0 8px;
     border: 1px solid #dee2e6;
     border-radius: 4px;
     background: #f8f9fa;
@@ -112,30 +121,55 @@ body {
 }
 
 .ticker-status {
-    margin-top: 6px;
+    padding: 4px 16px 0;
     font-size: 12px;
     color: #666;
-    min-height: 16px;
 }
 
-.control-group-right {
+.ticker-status:empty {
+    display: none;
+}
+
+.finance-field {
     flex: 0 0 auto;
-    margin-left: auto;
+}
+
+.finance-input {
+    width: 84px;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    font-size: 13px;
+    color: #333;
+}
+
+.assumptions {
+    padding-top: 0;
+}
+
+.compact-dropdown {
+    width: 92px;
+}
+
+.control-label[title] {
+    cursor: help;
+    border-bottom: 1px dotted #aaa;
+    display: inline-block;
 }
 
 .control-label {
     display: block;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
     color: #666;
-    margin-bottom: 6px;
+    margin-bottom: 3px;
     text-transform: uppercase;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.4px;
 }
 
-/* Dropdown styling (Dash 4) */
 .custom-dropdown.dash-dropdown {
-    min-height: 38px;
+    min-height: 32px;
     width: 100%;
     border: 1px solid #ccc;
     border-radius: 4px;
@@ -149,9 +183,9 @@ body {
 
 .custom-dropdown .dash-dropdown-value,
 .custom-dropdown .dash-dropdown-value-item {
-    font-size: 14px;
+    font-size: 13px;
     color: #333;
-    padding-left: 10px;
+    padding-left: 8px;
 }
 
 .dash-dropdown-content {
@@ -170,7 +204,6 @@ body {
     color: white !important;
 }
 
-/* Date picker (Dash 4) */
 .date-picker.dash-datepicker,
 .dash-datepicker-input-wrapper.date-picker {
     display: flex;
@@ -179,43 +212,76 @@ body {
 }
 
 .dash-datepicker-input {
-    height: 38px;
+    height: 32px;
     border: 1px solid #ccc;
     border-radius: 4px;
     background: white;
-    padding: 0 10px;
-    font-size: 14px;
+    padding: 0 8px;
+    font-size: 13px;
     color: #333;
     text-align: center;
 }
 
-/* Graph */
+.graph-wrap {
+    flex: 1 1 auto;
+    min-height: 320px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+}
+
+.graph-wrap > div,
+.graph-wrap > div > div,
+.graph-wrap .dash-graph {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.graph-wrap #loading {
+    position: absolute;
+    inset: 0;
+    min-height: 0;
+    height: auto;
+    pointer-events: none;
+}
+
+.graph,
+#perf-graph,
+#perf-graph .js-plotly-plot,
+#perf-graph .plot-container,
+#perf-graph .svg-container {
+    flex: 1 1 auto;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0;
+}
+
 .graph {
-    padding: 15px 30px 10px 30px;
+    padding: 4px 12px 0;
     background: white;
 }
 
-/* Metrics section */
 .metrics-container {
-    padding: 15px 30px 25px 30px;
+    padding: 6px 16px 8px;
     background: white;
 }
 
 .metrics-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 15px;
+    gap: 8px;
 }
 
 .metric-card {
     background: #fafafa;
     border-radius: 6px;
-    padding: 16px;
+    padding: 8px 10px;
     text-align: center;
-    transition: transform 0.15s ease;
 }
 
-/* Border styles for each metric card */
 .metric-card-overnight {
     border: 2px solid #1a1a1a;
 }
@@ -228,33 +294,28 @@ body {
     border: 2px dashed #4a4a4a;
 }
 
-.metric-card:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
-}
-
 .metric-label {
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
     color: #666;
     text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 6px;
+    letter-spacing: 0.4px;
+    margin-bottom: 2px;
 }
 
 .metric-value {
-    font-size: 28px;
+    font-size: 22px;
     font-weight: 700;
     color: #2c3e50;
-    margin-bottom: 2px;
+    line-height: 1.15;
     font-variant-numeric: tabular-nums;
 }
 
 .metric-sharpe {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
     color: #555;
-    margin-bottom: 4px;
+    margin-top: 2px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -264,66 +325,19 @@ body {
 }
 
 .footnote {
-    padding: 0 30px 20px;
+    padding: 0 16px 8px;
     font-size: 11px;
     color: #888;
 }
 
-/* Loading spinner */
 ._dash-loading {
-    margin: 20px;
+    margin: 8px;
 }
 
-/* Responsive design */
-@media (max-width: 768px) {
-    body {
-        padding: 10px;
-    }
-    
-    .header {
-        padding: 16px 20px;
-    }
-    
-    .title {
-        font-size: 18px;
-    }
-    
-    .controls {
-        padding: 16px 20px;
-        flex-direction: column;
-        gap: 12px;
-    }
-    
-    .control-group,
-    .control-group-left,
-    .control-group-right {
-        min-width: 100%;
-        margin-left: 0;
-    }
-    
-    .graph {
-        padding: 15px 20px 10px 20px;
-    }
-    
-    .metrics-container {
-        padding: 15px 20px 20px 20px;
-    }
-
-    .footnote {
-        padding: 0 20px 16px;
-    }
-    
-    .metrics-grid {
-        grid-template-columns: 1fr;
-        gap: 12px;
-    }
-}
-
-/* Period Controls */
 .period-controls {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
 }
 
 .period-buttons {
@@ -332,7 +346,7 @@ body {
 }
 
 .period-btn {
-    padding: 6px 12px;
+    padding: 5px 9px;
     background: #f8f9fa;
     border: 1px solid #dee2e6;
     border-radius: 4px;
@@ -340,8 +354,7 @@ body {
     font-weight: 500;
     color: #495057;
     cursor: pointer;
-    transition: all 0.2s ease;
-    min-width: 45px;
+    min-width: 40px;
 }
 
 .period-btn:hover {
@@ -359,29 +372,43 @@ body {
     display: none !important;
 }
 
-/* Mobile responsive adjustments */
 @media (max-width: 768px) {
-    .period-buttons {
-        flex-wrap: wrap;
-        gap: 3px;
-    }
-    
-    .period-btn {
-        padding: 5px 8px;
-        font-size: 11px;
-        min-width: 35px;
-    }
-    
-    .controls {
-        flex-direction: column;
-        gap: 16px;
-    }
-    
-    .control-group-right {
-        margin-left: 0 !important;
+    body {
+        padding: 6px;
+        height: auto;
     }
 
-    .ticker-manage {
+    .container {
+        min-height: calc(100vh - 12px);
+    }
+
+    .header {
+        padding: 10px 12px;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .controls {
+        padding: 8px 12px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .ticker-row {
+        flex-wrap: wrap;
+    }
+
+    .ticker-row .custom-dropdown {
+        flex: 1 1 100%;
+    }
+
+    .metrics-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+    }
+
+    .period-buttons {
         flex-wrap: wrap;
     }
 }

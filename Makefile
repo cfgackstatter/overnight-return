@@ -55,7 +55,9 @@ update: venv
 check: install
 	$(PY) -c "from data_utils import load_tickers, calculate_daily_strategies; import pandas as pd; \
 df=pd.DataFrame({'Date':pd.date_range('2024-01-01',periods=5),'Open':[1,1.1,1.2,1.1,1.3],'Close':[1.05,1.15,1.1,1.2,1.25]}); \
-out=calculate_daily_strategies(df); assert len(out)==4; print('tickers', load_tickers()); print('OK')"
+out=calculate_daily_strategies(df); assert len(out)==4; \
+from data_utils import apply_assumptions; lev=apply_assumptions(out, leverage=2, use_cash=False, cost_bps=0); assert abs(lev['intraday_return'].iloc[0]-2*out['intraday_return'].iloc[0])<1e-12; \
+print('tickers', load_tickers()); print('OK')"
 
 clean:
 	rm -rf $(VENV) __pycache__ .pytest_cache

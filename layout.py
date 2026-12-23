@@ -10,12 +10,18 @@ import plotly.graph_objs as go
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 
 from data_utils import (
+    DEFAULT_BORROW_RATE,
+    DEFAULT_COST_BPS,
+    DEFAULT_MARGIN_RATE,
+    apply_assumptions,
+    apply_round_trip_cost,
     cache_lock,
     calculate_date_range,
     calculate_metrics,
     dropdown_options,
     fetch_symbol,
     get_cumulative_series,
+    load_market_data,
     load_tickers,
     normalize_ticker,
     refresh_cache,
@@ -30,10 +36,18 @@ PERIODS = ("ytd", "1y", "3y", "5y", "10y", "custom")
 COLORS = {"overnight": "#1a1a1a", "intraday": "#8a8a8a", "buy_hold": "#4a4a4a"}
 
 
+def _label(text: str, tip: str, html_for: str | None = None) -> html.Label:
+    kwargs = {"className": "control-label", "title": tip}
+    if html_for:
+        kwargs["htmlFor"] = html_for
+    return html.Label(text, **kwargs)
+
+
 def create_layout(
     app: Dash,
     data_cache: dict[str, pd.DataFrame],
     name_cache: dict[str, str],
+    market_cache: dict[str, pd.DataFrame | None],
 ) -> html.Div:
     tickers = list(data_cache) or load_tickers()
     start, end = calculate_date_range("1y", data_cache)
@@ -46,7 +60,7 @@ def create_layout(
                 children=[
                     html.H1("Day vs Night Returns", className="title"),
                     html.P(
-                        "Overnight (close → open) vs intraday (open → close) vs buy & hold",
+                        "Overnight vs intraday vs buy & hold",
                         className="subtitle",
                     ),
                 ],
@@ -55,24 +69,24 @@ def create_layout(
                 className="controls",
                 children=[
                     html.Div(
-                        className="control-group control-group-left",
+                        className="control-group control-group-ticker",
                         children=[
                             html.Label("Ticker", className="control-label", htmlFor="symbol-dropdown"),
-                            dcc.Dropdown(
-                                id="symbol-dropdown",
-                                options=dropdown_options(tickers, name_cache),
-                                value=tickers[0] if tickers else None,
-                                clearable=False,
-                                searchable=True,
-                                className="custom-dropdown",
-                            ),
                             html.Div(
-                                className="ticker-manage",
+                                className="ticker-row",
                                 children=[
+                                    dcc.Dropdown(
+                                        id="symbol-dropdown",
+                                        options=dropdown_options(tickers, name_cache),
+                                        value=tickers[0] if tickers else None,
+                                        clearable=False,
+                                        searchable=True,
+                                        className="custom-dropdown",
+                                    ),
                                     dcc.Input(
                                         id="ticker-input",
                                         type="text",
-                                        placeholder="Add ticker",
+                                        placeholder="Add",
                                         debounce=False,
                                         n_submit=0,
                                         className="ticker-input",
@@ -87,11 +101,10 @@ def create_layout(
                                     ),
                                 ],
                             ),
-                            html.Div(id="ticker-status", className="ticker-status"),
                         ],
                     ),
                     html.Div(
-                        className="control-group control-group-right",
+                        className="control-group",
                         children=[
                             html.Label("Period", className="control-label"),
                             html.Div(
@@ -121,29 +134,144 @@ def create_layout(
                             ),
                         ],
                     ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Leverage", "1 = no borrowed money. Overnight Reg T is typically 2x.", "leverage-input"),
+                            dcc.Input(
+                                id="leverage-input",
+                                type="number",
+                                min=0,
+                                max=4,
+                                step=0.1,
+                                value=1,
+                                debounce=True,
+                                className="finance-input",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Margin %", "Schwab small-account debit rate. Charged only on overnight loans.", "margin-input"),
+                            dcc.Input(
+                                id="margin-input",
+                                type="number",
+                                min=0,
+                                max=50,
+                                step=0.001,
+                                value=DEFAULT_MARGIN_RATE,
+                                debounce=True,
+                                className="finance-input",
+                            ),
+                        ],
+                    ),
                 ],
             ),
+            html.Div(
+                className="controls assumptions",
+                children=[
+                    html.Div(
+                        className="control-group",
+                        children=[
+                            _label("Night", "Long or short the overnight session. Default is long."),
+                            dcc.Dropdown(
+                                id="night-dropdown",
+                                options=[{"label": "Long", "value": "long"}, {"label": "Short", "value": "short"}],
+                                value="long",
+                                clearable=False,
+                                searchable=False,
+                                className="custom-dropdown compact-dropdown",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group",
+                        children=[
+                            _label("Day", "Long or short the intraday session. Default is long."),
+                            dcc.Dropdown(
+                                id="day-dropdown",
+                                options=[{"label": "Long", "value": "long"}, {"label": "Short", "value": "short"}],
+                                value="long",
+                                clearable=False,
+                                searchable=False,
+                                className="custom-dropdown compact-dropdown",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group",
+                        children=[
+                            _label("Cash", "Idle cash earns SGOV/BIL. SGOV is used when available, otherwise BIL."),
+                            dcc.Dropdown(
+                                id="cash-dropdown",
+                                options=[{"label": "SGOV", "value": "sgov"}, {"label": "None", "value": "none"}],
+                                value="sgov",
+                                clearable=False,
+                                searchable=False,
+                                className="custom-dropdown compact-dropdown",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Cost bp", "Spread/slippage per side. Schwab and IB charge $0 commission on US ETFs.", "cost-input"),
+                            dcc.Input(id="cost-input", type="number", min=0, max=50, step=0.1, value=DEFAULT_COST_BPS, debounce=True, className="finance-input"),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Borrow %", "Annual stock-loan fee, used when Night or Day is Short.", "borrow-input"),
+                            dcc.Input(id="borrow-input", type="number", min=0, max=50, step=0.01, value=DEFAULT_BORROW_RATE, debounce=True, className="finance-input"),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Tax %", "Simplified short-term tax on winning days. 0 = pre-tax.", "tax-input"),
+                            dcc.Input(id="tax-input", type="number", min=0, max=60, step=1, value=0, debounce=True, className="finance-input"),
+                        ],
+                    ),
+                    html.Div(
+                        className="control-group finance-field",
+                        children=[
+                            _label("Skip VIX", "Skip overnight when prior VIX close is above this. 0 = off.", "vix-input"),
+                            dcc.Input(id="vix-input", type="number", min=0, max=100, step=1, value=0, debounce=True, className="finance-input"),
+                        ],
+                    ),
+                ],
+            ),
+            html.Div(id="ticker-status", className="ticker-status"),
             html.Div(id="current-period", children="1y", style={"display": "none"}),
             dcc.Store(id="data-revision", data=0),
-            dcc.Loading(
-                id="loading",
-                type="default",
+            html.Div(
+                className="graph-wrap",
                 children=[
-                    dcc.Graph(
-                        id="perf-graph",
-                        className="graph",
-                        config={"displayModeBar": False, "displaylogo": False},
+                    dcc.Loading(
+                        id="loading",
+                        type="default",
+                        children=[
+                            dcc.Graph(
+                                id="perf-graph",
+                                className="graph",
+                                responsive=True,
+                                style={"height": "100%", "width": "100%"},
+                                config={"displayModeBar": False, "displaylogo": False, "responsive": True},
+                            )
+                        ],
                     )
                 ],
             ),
             html.Div(id="metrics-container", className="metrics-container"),
             html.P(
-                "Sharpe = annualized mean daily return / volatility (√252). Risk-free rate = 0.",
+                "Hover a label for assumptions. Defaults: long overnight and day, 1x, SGOV cash, 1 bp cost.",
                 className="footnote",
             ),
         ],
     )
-    register_callbacks(app, data_cache, name_cache)
+    register_callbacks(app, data_cache, name_cache, market_cache)
     return layout
 
 
@@ -158,6 +286,7 @@ def register_callbacks(
     app: Dash,
     data_cache: dict[str, pd.DataFrame],
     name_cache: dict[str, str],
+    market_cache: dict[str, pd.DataFrame | None],
 ) -> None:
     @app.callback(
         Output("current-period", "children"),
@@ -253,6 +382,7 @@ def register_callbacks(
                 )
 
             loaded = refresh_cache(data_cache, name_cache, list(data_cache) or load_tickers())
+            market_cache.update(load_market_data())
             if not loaded:
                 return [], None, "Refresh failed — no data", no_update, revision
             save_tickers(loaded)
@@ -272,8 +402,31 @@ def register_callbacks(
         Input("date-range", "start_date"),
         Input("date-range", "end_date"),
         Input("data-revision", "data"),
+        Input("leverage-input", "value"),
+        Input("margin-input", "value"),
+        Input("night-dropdown", "value"),
+        Input("day-dropdown", "value"),
+        Input("cash-dropdown", "value"),
+        Input("cost-input", "value"),
+        Input("borrow-input", "value"),
+        Input("tax-input", "value"),
+        Input("vix-input", "value"),
     )
-    def update_dashboard(symbol: str | None, start: str | None, end: str | None, _revision):
+    def update_dashboard(
+        symbol: str | None,
+        start: str | None,
+        end: str | None,
+        _revision,
+        leverage: float | None,
+        margin_rate: float | None,
+        night: str | None,
+        day: str | None,
+        cash_mode: str | None,
+        cost_bps: float | None,
+        borrow_rate: float | None,
+        tax_rate: float | None,
+        vix_max: float | None,
+    ):
         with cache_lock:
             if not symbol or symbol not in data_cache:
                 return _empty_figure("No data available"), html.Div()
@@ -281,13 +434,38 @@ def register_callbacks(
                 return _empty_figure("Select date range"), html.Div()
 
             try:
-                df = data_cache[symbol]
-                filtered = slice_range(df, start, end)
+                lev = 1.0 if leverage is None else leverage
+                cost = DEFAULT_COST_BPS if cost_bps is None else cost_bps
+                df = apply_assumptions(
+                    data_cache[symbol],
+                    market_cache.get("cash"),
+                    market_cache.get("vix"),
+                    leverage=lev,
+                    margin_rate=DEFAULT_MARGIN_RATE if margin_rate is None else margin_rate,
+                    short_overnight=(night == "short"),
+                    short_intraday=(day == "short"),
+                    use_cash=(cash_mode != "none"),
+                    cost_bps=cost,
+                    borrow_rate=DEFAULT_BORROW_RATE if borrow_rate is None else borrow_rate,
+                    tax_rate=0.0 if tax_rate is None else tax_rate,
+                    vix_max=None if not vix_max else vix_max,
+                )
+                filtered = apply_round_trip_cost(slice_range(df, start, end), cost, lev)
                 if filtered.empty:
                     return _empty_figure("No data in range"), html.Div()
+                short_overnight = night == "short"
+                short_intraday = day == "short"
                 return (
-                    _performance_figure(get_cumulative_series(filtered)),
-                    _metrics_display(calculate_metrics(df, start, end)),
+                    _performance_figure(
+                        get_cumulative_series(filtered),
+                        short_overnight=short_overnight,
+                        short_intraday=short_intraday,
+                    ),
+                    _metrics_display(
+                        calculate_metrics(filtered, start, end),
+                        short_overnight=short_overnight,
+                        short_intraday=short_intraday,
+                    ),
                 )
             except Exception as exc:
                 log.exception("Dashboard update failed")
@@ -304,19 +482,23 @@ def _empty_figure(message: str) -> go.Figure:
         template="plotly_white",
         xaxis=dict(visible=False),
         yaxis=dict(visible=False),
-        height=380,
-        margin=dict(t=10, b=10, l=10, r=10),
+        autosize=True,
+        margin=dict(t=8, b=8, l=8, r=8),
         paper_bgcolor="white",
         plot_bgcolor="white",
     )
     return fig
 
 
-def _performance_figure(data: pd.DataFrame) -> go.Figure:
+def _performance_figure(
+    data: pd.DataFrame,
+    short_overnight: bool = False,
+    short_intraday: bool = False,
+) -> go.Figure:
     fig = go.Figure()
     for key, name, dash in (
-        ("overnight", "Overnight", "solid"),
-        ("intraday", "Intraday", "solid"),
+        ("overnight", ("Short " if short_overnight else "") + "Overnight", "solid"),
+        ("intraday", ("Short " if short_intraday else "") + "Intraday", "solid"),
         ("buy_hold", "Buy & Hold", "dash"),
     ):
         fig.add_trace(
@@ -331,7 +513,7 @@ def _performance_figure(data: pd.DataFrame) -> go.Figure:
         )
     fig.update_layout(
         template="plotly_white",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, font=dict(size=12)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, font=dict(size=11)),
         xaxis=dict(showgrid=True, gridcolor="#f0f0f0", zeroline=False, title=""),
         yaxis=dict(
             title="Cumulative Return (%)",
@@ -343,18 +525,22 @@ def _performance_figure(data: pd.DataFrame) -> go.Figure:
             title_font=dict(size=12),
         ),
         hovermode="x unified",
-        height=380,
-        margin=dict(t=36, b=40, l=72, r=20),
+        autosize=True,
+        margin=dict(t=28, b=32, l=64, r=12),
         plot_bgcolor="white",
         paper_bgcolor="white",
     )
     return fig
 
 
-def _metrics_display(metrics: dict[str, dict[str, float]]) -> html.Div:
+def _metrics_display(
+    metrics: dict[str, dict[str, float]],
+    short_overnight: bool = False,
+    short_intraday: bool = False,
+) -> html.Div:
     cards = (
-        ("overnight", "Overnight", "Close → Open", "metric-card-overnight"),
-        ("intraday", "Intraday", "Open → Close", "metric-card-intraday"),
+        ("overnight", ("Short " if short_overnight else "") + "Overnight", "Close → Open", "metric-card-overnight"),
+        ("intraday", ("Short " if short_intraday else "") + "Intraday", "Open → Close", "metric-card-intraday"),
         ("buy_hold", "Buy & Hold", "Close → Close", "metric-card-buyhold"),
     )
     return html.Div(
@@ -364,8 +550,11 @@ def _metrics_display(metrics: dict[str, dict[str, float]]) -> html.Div:
                 className=f"metric-card {css}",
                 children=[
                     html.Div(label, className="metric-label"),
-                    html.Div(f"{metrics[key]['return']:+.2f}%", className="metric-value"),
-                    html.Div(f"Sharpe {metrics[key]['sharpe']:.2f}", className="metric-sharpe"),
+                    html.Div(f"{metrics[key]['ann_return']:+.2f}%", className="metric-value"),
+                    html.Div(
+                        f"Total {metrics[key]['return']:+.2f}%  ·  Sharpe {metrics[key]['sharpe']:.2f}",
+                        className="metric-sharpe",
+                    ),
                     html.Div(subtitle, className="metric-subtitle"),
                 ],
             )
